@@ -96,7 +96,7 @@ button:disabled{opacity:.5;cursor:default}
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signInWithCustomToken, updatePassword, signOut } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
-import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, query, orderBy, limit, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, query, where, orderBy, limit, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
 const app = initializeApp({
   apiKey: "AIzaSyDhZrTQ4QFM8AhznH5ArQa9A8_kY86G2vM", authDomain: "astorh-d60b8.firebaseapp.com",
@@ -168,6 +168,7 @@ onAuthStateChanged(auth, async user => {
 
 /* الصلاحية الحقيقية تحكمها قواعد Firestore: إن سُحبت أو لم تُمنح يرفض قراءة الطلبات */
 async function denied() {
+  clearSubs();
   await signOut(auth);
   show("vAuth"); $("authErr").textContent = "⚠️ هذا الرقم غير مضاف كمندوب أو سُحبت صلاحيته. تواصل مع الإدارة.";
 }
@@ -227,17 +228,25 @@ $("btnSavePass").onclick = async () => {
 /* ---------- الطلبات ---------- */
 const ST = [["buying", "🛒 جاري الشراء"], ["bought", "✅ تم الشراء"], ["delivering", "🚚 في الطريق"], ["done", "🏁 تم التسليم"]];
 const ST_ALL = { new: "🆕 جديد", preparing: "⏳ تجهيز", cancelled: "ملغي", ...Object.fromEntries(ST) };
-let tab = "new", all = [], first = true, focusId = (location.hash.match(/^#d=(.+)$/) || [])[1] || "";
+let tab = "new", freeDocs = [], mineDocs = [], all = [], first = true, busy = false;
+let focusId = (location.hash.match(/^#d=(.+)$/) || [])[1] || "";
 window.addEventListener("hashchange", () => { focusId = (location.hash.match(/^#d=(.+)$/) || [])[1] || ""; draw(); });
+
+/* قائمتان مستقلتان: الطلبات الجديدة (الأحدث)، وطلباتي (مهما كان عمرها) */
+function mergeAll() { const m = new Map(); [...freeDocs, ...mineDocs].forEach(d => m.set(d.id, d)); all = [...m.values()]; }
 
 function startOrders() {
   if (!$("vOrders").hidden) return;
   show("vOrders"); $("hello").textContent = "أهلاً " + me.name;
   first = true;
+  const onErr = e => e.code === "permission-denied" ? denied() : toast("تعذر تحميل الطلبات: " + (e.code || e.message));
   unsubs.push(onSnapshot(query(collection(db, "orders"), orderBy("createdAt", "desc"), limit(60)), s => {
     if (!first && s.docChanges().some(c => c.type === "added" && !c.doc.data().courierUid)) { toast("🔔 طلب جديد!"); navigator.vibrate?.(300); }
-    first = false; all = s.docs; draw();
-  }, e => e.code === "permission-denied" ? denied() : toast("تعذر تحميل الطلبات: " + (e.code || e.message))));
+    first = false; freeDocs = s.docs; mergeAll(); draw();
+  }, onErr));
+  unsubs.push(onSnapshot(query(collection(db, "orders"), where("courierUid", "==", me.uid), limit(150)), s => {
+    mineDocs = s.docs; mergeAll(); draw();
+  }, onErr));
 }
 
 const isMine = o => o.courierUid === me.uid;
@@ -270,14 +279,14 @@ function card(d, isFocus) {
     el("div", { class: "it" }, i.image ? el("img", { src: i.image, alt: "", loading: "lazy", onerror: e => e.target.remove() }) : null,
       el("div", {}, el("b", { text: `${i.qty}x ${i.name}` }), el("div", { class: "muted", text: [i.size, i.flavor, i.note].filter(Boolean).join(" • ") })))));
   const acts = el("div", { class: "acts" });
-  if (isFree(o)) acts.append(el("button", { class: "pri", text: "✋ أخذ الطلب", onclick: () => take(d) }));
+  if (isFree(o)) acts.append(el("button", { class: "pri", text: "✋ أخذ الطلب", disabled: busy, onclick: () => take(d) }));
   else if (mine) {
     if (ph) acts.append(el("a", { class: "btn", href: `tel:${ph}`, text: "📞 اتصال" }), el("a", { class: "btn", href: `https://wa.me/${waNum}`, target: "_blank", rel: "noopener", text: "💬 واتساب" }));
     if (o.locationUrl && /^https?:\/\//.test(o.locationUrl)) acts.append(el("a", { class: "btn", href: o.locationUrl, target: "_blank", rel: "noopener", text: "🧭 توجيه" }));
     acts.append(el("button", { text: "📋 نسخ العنوان", onclick: () => navigator.clipboard?.writeText(o.address || "").then(() => toast("تم النسخ")) }));
     const next = nx || (["new", "preparing"].includes(o.status) ? ST[0] : null);
-    if (next) acts.append(el("button", { class: "pri", text: "التالي ← " + next[1], onclick: () => setStatus(d, next[0]) }));
-    if (o.status === "buying") acts.append(el("button", { text: "↩️ إرجاع الطلب للقائمة", onclick: () => release(d) }));
+    if (next) acts.append(el("button", { class: "pri", text: "التالي ← " + next[1], disabled: busy, onclick: () => setStatus(d, next[0]) }));
+    if (o.status === "buying") acts.append(el("button", { text: "↩️ إرجاع الطلب للقائمة", disabled: busy, onclick: () => release(d) }));
   } else acts.append(el("span", { class: "muted", text: `✅ مع المندوب ${o.courier || ""}` }));
   return el("div", { class: "card" + (isFocus ? " focus" : ""), style: (o.courierUid && !mine) ? "opacity:.55" : "" },
     el("div", { class: "row" }, el("b", { text: o.customerName || "" }), el("span", { class: "badge", text: ST_ALL[o.status] || o.status })),
@@ -285,21 +294,53 @@ function card(d, isFocus) {
     o.notes ? el("div", { class: "muted", text: "📝 " + o.notes }) : null,
     o.gift ? el("div", { class: "muted", text: "🎁 هدية إلى " + o.gift.name }) : null,
     o.integrity?.ok === false ? el("div", { class: "muted", style: "color:var(--bad)", text: "⚠️ " + (o.integrity.issues || []).join(" • ") }) : null,
-    items, el("div", { class: "row tot" }, el("span", { text: "💰 المطلوب تحصيله" }), el("span", { text: money(o.total) })), acts);
+    items,
+    el("div", { class: "row tot" },
+      el("span", { text: o.paid ? "✅ مدفوع مسبقاً" : "💰 المطلوب تحصيله" }),
+      el("span", { text: o.paid ? "" : money(o.total) })),
+    acts);
 }
 
-async function take(d) {
-  try { await updateDoc(d.ref, { courier: me.name, courierPhone: me.phone, courierUid: me.uid, status: "buying" }); toast("تم أخذ الطلب ✓"); tab = "mine"; }
-  catch (e) { toast(e.code === "permission-denied" ? "سبقك مندوب آخر على هذا الطلب" : "تعذر أخذ الطلب"); }
+/* يمنع الضغط المزدوج أثناء الحفظ */
+async function guarded(fn) {
+  if (busy) return;
+  busy = true; draw();
+  try { await fn(); }
+  finally { busy = false; draw(); }
 }
-async function setStatus(d, st) {
-  try { await updateDoc(d.ref, { status: st }); toast("تم التحديث ✓"); }
-  catch { toast("تعذر التحديث"); }
+function take(d) {
+  return guarded(async () => {
+    try { await updateDoc(d.ref, { courier: me.name, courierPhone: me.phone, courierUid: me.uid, status: "buying" }); toast("تم أخذ الطلب ✓"); tab = "mine"; }
+    catch (e) { toast(e.code === "permission-denied" ? "سبقك مندوب آخر على هذا الطلب" : "تعذر أخذ الطلب"); }
+  });
 }
-async function release(d) {
+function setStatus(d, st) {
+  if (st === "done") return confirmDelivery(d);
+  return guarded(async () => {
+    try { await updateDoc(d.ref, { status: st }); toast("تم التحديث ✓"); }
+    catch { toast("تعذر التحديث"); }
+  });
+}
+/* التسليم يتم بكود الاستلام الذي وصل العميل: يكتبه المندوب، والخادم يتحقق منه */
+const DMSG = { ok: "تم التسليم ✓", wrong: "الكود غير صحيح، تأكد من الكود مع العميل", expired: "انتهت صلاحية الكود أو لم يُرسل بعد", locked: "تم تجاوز عدد المحاولات، تواصل مع الإدارة", forbidden: "هذا الطلب ليس لك", wrong_state: "حالة الطلب لا تسمح بالتسليم الآن" };
+function confirmDelivery(d) {
+  const code = (prompt("اكتب كود الاستلام (6 أرقام) من العميل:") || "").replace(/\D/g, "");
+  if (code.length !== 6) { toast("اكتب الكود المكوّن من 6 أرقام"); return; }
+  return guarded(async () => {
+    const ref = doc(db, "deliveryConfirm", d.id);
+    await setDoc(ref, { code, courierUid: me.uid, result: null, at: serverTimestamp() });
+    await new Promise(res => {
+      const u = onSnapshot(ref, s => { const r = s.data()?.result; if (r) { u(); toast(DMSG[r] || "تعذر التحقق"); res(); } });
+      setTimeout(() => { u(); toast("لم يصل رد من الخادم، حاول مرة أخرى"); res(); }, 20000);
+    });
+  });
+}
+function release(d) {
   if (!confirm("إرجاع الطلب للقائمة ليأخذه مندوب آخر؟")) return;
-  try { await updateDoc(d.ref, { courier: "", courierPhone: "", courierUid: "", status: "new" }); toast("تم إرجاع الطلب"); tab = "new"; }
-  catch { toast("تعذر الإرجاع"); }
+  return guarded(async () => {
+    try { await updateDoc(d.ref, { courier: "", courierPhone: "", courierUid: "", status: "new" }); toast("تم إرجاع الطلب"); tab = "new"; }
+    catch { toast("تعذر الإرجاع"); }
+  });
 }
 </script>
 </body>
