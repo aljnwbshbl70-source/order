@@ -95,14 +95,11 @@ button:disabled{opacity:.5;cursor:default}
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import { pickConfig } from "./fb-config.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signInWithCustomToken, updatePassword, signOut } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, query, where, orderBy, limit, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
-const app = initializeApp({
-  apiKey: "AIzaSyDhZrTQ4QFM8AhznH5ArQa9A8_kY86G2vM", authDomain: "astorh-d60b8.firebaseapp.com",
-  projectId: "astorh-d60b8", storageBucket: "astorh-d60b8.firebasestorage.app",
-  messagingSenderId: "881683077545", appId: "1:881683077545:web:d5903a9dc5227194174cb8"
-});
+const app = initializeApp(await pickConfig());
 const auth = getAuth(app), db = getFirestore(app);
 const $ = id => document.getElementById(id);
 const show = v => ["vAuth", "vVerify", "vPass", "vOrders"].forEach(x => $(x).hidden = x !== v);
@@ -322,17 +319,35 @@ function setStatus(d, st) {
   });
 }
 /* التسليم يتم بكود الاستلام الذي وصل العميل: يكتبه المندوب، والخادم يتحقق منه */
-const DMSG = { ok: "تم التسليم ✓", wrong: "الكود غير صحيح، تأكد من الكود مع العميل", expired: "انتهت صلاحية الكود أو لم يُرسل بعد", locked: "تم تجاوز عدد المحاولات، تواصل مع الإدارة", forbidden: "هذا الطلب ليس لك", wrong_state: "حالة الطلب لا تسمح بالتسليم الآن" };
-function confirmDelivery(d) {
-  const code = (prompt("اكتب كود الاستلام (6 أرقام) من العميل:") || "").replace(/\D/g, "");
+const DMSG = { ok: "تم التسليم ✓", wrong: "الكود غير صحيح، تأكد من الكود مع العميل", expired: "انتهت صلاحية الكود أو لم يُرسل بعد", locked: "تم تجاوز عدد المحاولات، تواصل مع الإدارة", forbidden: "هذا الطلب ليس لك", not_sent: "جاري إرسال الكود للعميل الآن، جرّب بعد لحظات", wrong_state: "حالة الطلب لا تسمح بالتسليم الآن" };
+function askCode() {
+  return new Promise(res => {
+    const w = document.createElement("div");
+    w.style.cssText = "position:fixed;inset:0;z-index:999;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center";
+    w.innerHTML = '<div style="background:var(--card);color:var(--ink);width:100%;max-width:480px;border-radius:18px 18px 0 0;padding:18px;display:flex;flex-direction:column;gap:12px"><b>كود الاستلام</b><span style="color:var(--muted);font-size:.85rem">اطلب من العميل الكود (6 أرقام) المرسل له في واتساب</span><input id="dcIn" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="000000" style="font-size:1.6rem;text-align:center;letter-spacing:.4em;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink)"><button id="dcOk" style="padding:13px;border:0;border-radius:12px;background:var(--accent);color:#fff;font-weight:700;font-size:1rem">تأكيد التسليم</button><button id="dcNo" style="padding:12px;border:1px solid var(--line);border-radius:12px;background:transparent;color:var(--ink)">إلغاء</button></div>';
+    document.body.appendChild(w);
+    const inp = w.querySelector("#dcIn"); setTimeout(() => inp.focus(), 50);
+    const done = v => { w.remove(); res(v); };
+    w.querySelector("#dcOk").onclick = () => done(inp.value);
+    w.querySelector("#dcNo").onclick = () => done(null);
+    inp.addEventListener("keydown", e => { if (e.key === "Enter") done(inp.value); });
+  });
+}
+async function confirmDelivery(d) {
+  const raw = await askCode();
+  if (raw === null) return;
+  const code = raw.replace(/[٠-٩]/g, ch => "٠١٢٣٤٥٦٧٨٩".indexOf(ch)).replace(/[۰-۹]/g, ch => "۰۱۲۳۴۵۶۷۸۹".indexOf(ch)).replace(/\D/g, "");
   if (code.length !== 6) { toast("اكتب الكود المكوّن من 6 أرقام"); return; }
   return guarded(async () => {
-    const ref = doc(db, "deliveryConfirm", d.id);
-    await setDoc(ref, { code, courierUid: me.uid, result: null, at: serverTimestamp() });
-    await new Promise(res => {
-      const u = onSnapshot(ref, s => { const r = s.data()?.result; if (r) { u(); toast(DMSG[r] || "تعذر التحقق"); res(); } });
-      setTimeout(() => { u(); toast("لم يصل رد من الخادم، حاول مرة أخرى"); res(); }, 20000);
-    });
+    // التحقق تتولاه قواعد Firebase نفسها (لا يعتمد على البوت)
+    const write = updateDoc(d.ref, { status: "done", deliveryCodeInput: code, deliveredAt: serverTimestamp(), deliveredBy: me.uid });
+    const slow = new Promise(res => setTimeout(() => res("slow"), 15000));
+    try {
+      const r = await Promise.race([write.then(() => "ok"), slow]);
+      toast(r === "ok" ? "تم التسليم ✓" : "لا يوجد اتصال حالياً، سيُرسل التسليم تلقائياً عند عودة الإنترنت");
+    } catch (e) {
+      toast(e.code === "permission-denied" ? "الكود غير صحيح، أو حالة الطلب لا تسمح بالتسليم" : "تعذر الاتصال، حاول مرة أخرى");
+    }
   });
 }
 function release(d) {
