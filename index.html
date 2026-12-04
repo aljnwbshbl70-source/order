@@ -142,7 +142,7 @@ const BACKUP = {
 // "auto" = الأساسية، وتتحول للاحتياطية تلقائياً إذا لم تستجب. "primary" / "backup" = تثبيت يدوي لكل الزوار.
 const MODE = "auto";
 
-const TIMEOUT_MS = 4000, HEDGE_MS = 1500, WATCH_MS = 120_000, KEY = "astorh_db";
+const TIMEOUT_MS = 12000, HEDGE_MS = 4000, WATCH_MS = 120_000, KEY = "astorh_db";
 const safe = { get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} }, del: (k) => { try { sessionStorage.removeItem(k); } catch {} } };
 try { localStorage.removeItem(KEY + "_force"); localStorage.removeItem(KEY); } catch {}   // تنظيف تثبيت قديم من صفحة الدخول
 
@@ -150,7 +150,7 @@ try { localStorage.removeItem(KEY + "_force"); localStorage.removeItem(KEY); } c
 async function healthy(cfg) {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
-    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/settings/store?key=${cfg.apiKey}`, { signal: ctl.signal, cache: "no-store" });
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/settings/store?mask.fieldPaths=storeName&key=${cfg.apiKey}`, { signal: ctl.signal, cache: "no-store" });
     return r.ok;
   } catch { return false; } finally { clearTimeout(t); }
 }
@@ -264,6 +264,7 @@ let vUnsub = null, vTimer = null, vWaiting = false;
 const stopVerify = () => { vUnsub?.(); vUnsub = null; clearTimeout(vTimer); vWaiting = false; };
 const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, "0")).join("");
 
+const onBackup = () => app.options.projectId === BACKUP.projectId;
 function openVerify() {
   stopVerify(); show("vVerify");
   $("btnVerify").disabled = false; $("btnVerify").textContent = "📲 توثيق الرقم عبر واتساب"; $("btnWa").hidden = true; $("vMsg").textContent = "";
@@ -279,6 +280,7 @@ function openVerify() {
       $("vMsg").textContent = d.lastError === "mismatch" ? "⚠️ أرسلت من رقم غير الرقم المكتوب. أرسل من نفس الرقم." : "اضغط الزر الأخضر ثم أرسل الرسالة الجاهزة كما هي.";
     } else if (VERR[d.status]) { clearTimeout(vTimer); $("vMsg").textContent = "⚠️ " + VERR[d.status]; $("btnWa").hidden = true; $("btnVerify").disabled = false; $("btnVerify").textContent = "📲 توثيق الرقم عبر واتساب"; }
   }, () => { $("vMsg").textContent = "⚠️ تعذّر الاتصال بخدمة التوثيق"; });
+  if (onBackup()) { $("vMsg").replaceChildren("⚠️ الصفحة تعمل الآن على القاعدة الاحتياطية، والتوثيق عبر واتساب يعمل على الأساسية فقط. ", el("a", { href: "?db=primary", text: "جرّب القاعدة الأساسية" })); $("btnVerify").disabled = true; return; }
   $("btnVerify").onclick = async () => {
     const ph = normPh($("vPhoneIn").value);
     if (!ph) { $("vMsg").textContent = "⚠️ اكتب رقم جوال سعودي صحيح (05XXXXXXXX)"; return; }
@@ -286,7 +288,7 @@ function openVerify() {
     try {
       await setDoc(ref, { phone: ph, status: "requested", requestedAt: serverTimestamp() }, { merge: true });
       clearTimeout(vTimer);
-      vTimer = setTimeout(() => { if (vWaiting && $("btnWa").hidden && !$("vVerify").hidden) { $("vMsg").textContent = "⚠️ الخدمة لا تستجيب الآن، حاول بعد قليل"; $("btnVerify").disabled = false; } }, 15000);
+      vTimer = setTimeout(() => { if (vWaiting && $("btnWa").hidden && !$("vVerify").hidden) { $("vMsg").textContent = "⚠️ البوت ما رد إلى الآن. تأكد أنه شغّال، وإذا رد يظهر زر الواتساب هنا لحاله."; $("btnVerify").disabled = false; } }, 30000);
     } catch (e) { $("vMsg").textContent = "تعذر الطلب: " + (e.code || e.message); $("btnVerify").disabled = false; }
   };
 }
