@@ -65,7 +65,7 @@ h3{margin:0 0 6px;font-size:1rem}
 </head>
 <body>
 <div class="wrap">
-  <header><h1>🚚 صفحة المندوبين</h1><button id="logout" hidden style="padding:6px 12px;font-size:.85rem">خروج</button></header>
+  <header><h1>🚚 صفحة المندوبين</h1><span id="myRating" style="font-size:.85rem;margin:0 auto 0 8px"></span><button id="logout" hidden style="padding:6px 12px;font-size:.85rem">خروج</button></header>
 
   <p id="boot" class="card muted">جارٍ التحميل...</p>
   <script>setTimeout(function(){var b=document.getElementById("boot");if(b&&!b.hidden)b.textContent="تعذّر تحميل الصفحة، تأكد من الإنترنت ثم حدّثها."},15000)</script>
@@ -233,6 +233,8 @@ $("btnBack").onclick = () => { stopVerify(); show("vAuth"); };
 let unsubs = [];
 const clearSubs = () => { unsubs.forEach(u => u()); unsubs = []; };
 let me = null;               // { uid, phone, name }
+let suspended = false, availability = "offline";   // من وثيقة staff: الإيقاف يكتبه الإداري، والتواجد يكتبه المندوب
+function readStaff(s) { suspended = s.exists() && s.data().active === false; availability = s.exists() ? (s.data().availability || "offline") : "offline"; }
 let settingPass = false;     // بين تسجيل الدخول بالتوكن وحفظ كلمة المرور لا نفتح الطلبات
 
 onAuthStateChanged(auth, async user => {
@@ -243,8 +245,10 @@ onAuthStateChanged(auth, async user => {
   const phone = phoneOf(user);
   if (!phone) { toast("هذا الحساب ليس حساب مندوب"); signOut(auth); return; }
   me = { uid: user.uid, phone, name: phone };
-  try { const s = await getDoc(doc(db, "staff", user.uid)); const nm = s.exists() && (s.data().name || s.data().username); if (nm) me.name = nm; } catch { /* الاسم اختياري */ }
+  try { const s = await getDoc(doc(db, "staff", user.uid)); const nm = s.exists() && (s.data().name || s.data().username); readStaff(s); if (nm) me.name = nm; } catch { /* الاسم اختياري */ }
   startOrders();
+  /* تقييمي: متوسط يحسبه البوت من تقييمات العملاء الحقيقية بعد التوصيل */
+  getDoc(doc(db, "botInfo", "ratingStats")).then(s => { const x = s.data()?.couriers || {}, r = x[user.uid] || x["name:" + me.name]; if (r) $("myRating").textContent = `⭐ ${r.avg} (${r.n} تقييم)`; }).catch(() => {});
 });
 
 /* الصلاحية الحقيقية تحكمها قواعد Firestore: إن سُحبت أو لم تُمنح يرفض قراءة الطلبات */
@@ -303,7 +307,7 @@ $("btnSavePass").onclick = async () => {
     settingPass = false; $("newPass").value = ""; $("pass").value = "";
     const u = auth.currentUser, phone = phoneOf(u);
     me = { uid: u.uid, phone, name: phone };
-    try { const s = await getDoc(doc(db, "staff", u.uid)); const nm = s.exists() && (s.data().name || s.data().username); if (nm) me.name = nm; } catch { /* اختياري */ }
+    try { const s = await getDoc(doc(db, "staff", u.uid)); const nm = s.exists() && (s.data().name || s.data().username); readStaff(s); if (nm) me.name = nm; } catch { /* اختياري */ }
     $("logout").hidden = false; startOrders(); toast("تم حفظ كلمة المرور ✓");
   } catch (e) { $("passErr").textContent = "تعذّر الحفظ: " + (e.code === "auth/requires-recent-login" ? "أعد التوثيق عبر واتساب" : (e.code || e.message)); }
   $("btnSavePass").disabled = false;
@@ -311,7 +315,7 @@ $("btnSavePass").onclick = async () => {
 
 /* ---------- الطلبات ---------- */
 const ST = [["buying", "🛒 جاري الشراء"], ["bought", "✅ تم الشراء"], ["delivering", "🚚 في الطريق"], ["done", "🏁 تم التسليم"]];
-const ST_ALL = { new: "🆕 جديد", preparing: "⏳ تجهيز", cancelled: "ملغي", ...Object.fromEntries(ST) };
+const ST_ALL = { new: "🆕 جديد", preparing: "⏳ تجهيز", cancelled: "ملغي", failed: "⚠️ تعذّر التسليم", ...Object.fromEntries(ST) };
 let freeDocs = [], mineDocs = [], all = [], first = true, busy = false;
 let focusId = (location.hash.match(/^#d=(.+)$/) || [])[1] || "";
 window.addEventListener("hashchange", () => { focusId = (location.hash.match(/^#d=(.+)$/) || [])[1] || ""; draw(); });
@@ -398,6 +402,20 @@ const kv = (k, v, ...btns) => el("div", { class: "kv" }, el("span", { class: "mu
 const small = (text, fn) => el("button", { text, style: "padding:4px 10px;font-size:.8rem", onclick: fn });
 const copy = t => navigator.clipboard?.writeText(t).then(() => toast("تم النسخ ✓"), () => toast("تعذر النسخ"));
 const localPhone = p => p.replace(/^966/, "0");
+/* حالة المندوب وعدادات طلباته: تُحسب من طلباته التي تصل عبر الاشتراك نفسه، ولا تُكتب ككاش */
+function statusCard() {
+  const count = st => mineDocs.filter(d => d.data().status === st).length;
+  const labels = { available: "🟢 متاح", busy: "🟠 مشغول", offline: "⚪ غير متصل" };
+  const label = suspended ? "🚫 موقوف" : (labels[availability] || "⚪ غير متصل");
+  const btns = suspended ? [] : Object.entries(labels).map(([k, t]) => el("button", { class: availability === k ? "pri" : "", text: t, onclick: () => setAvailability(k) }));
+  return el("div", { class: "card" }, el("h3", { text: "حالتي" }), el("p", { text: "الحالة: " + label }),
+    el("div", { class: "stats" }, stat(String(mineDocs.length), "استلمت"), stat(String(count("cancelled")), "ملغاة"), stat(String(count("failed")), "تعذّر تسليمها")),
+    ...(suspended ? [el("p", { class: "muted", text: "حسابك موقوف مؤقتاً، تواصل مع الإدارة." })] : [el("div", { class: "acts" }, ...btns)]));
+}
+async function setAvailability(k) {
+  try { await updateDoc(doc(db, "staff", me.uid), { availability: k, availabilityAt: serverTimestamp() }); availability = k; toast("تم تحديث حالتك ✓"); draw(); }
+  catch { toast("تعذر التحديث"); }
+}
 function mePage() {
   const pw = readPw(me.uid), done = sets().done.length;
   const stars = (ratings || []).filter(r => r.stars >= 1);
@@ -440,7 +458,7 @@ function mePage() {
     if (extraErr.p) car.append(el("p", { class: "muted", text: "تعذر قراءة بيانات السيارة" }));
   }
 
-  return [el("div", { class: "stats" }, stat(String(done), "طلبات نفذتها"), stat(avg === "—" ? avg : avg + " ★", `التقييم (${stars.length})`)),
+  return [statusCard(), el("div", { class: "stats" }, stat(String(done), "طلبات نفذتها"), stat(avg === "—" ? avg : avg + " ★", `التقييم (${stars.length})`)),
     passBox, car,
     el("div", { class: "card" }, el("h3", { text: "💬 تعليقات الزبائن" }),
       ...(extraErr.r ? [el("p", { class: "muted", text: "تعذر قراءة التقييمات" })] : comments.length ? comments.map(r => el("div", { class: "sec" }, el("b", { text: "★".repeat(r.stars) + "  " + (r.name || "زبون") }), el("div", { text: r.text }))) : [el("p", { class: "muted", text: "لا توجد تعليقات بعد" })]))];
@@ -451,9 +469,16 @@ function lightbox(u) {
   document.body.append(w);
 }
 
+/* تعذّر التسليم: يسجّله المندوب من «في الطريق» مع سبب اختياري؛ الإدارة تتابع الطلب من لوحتها */
+async function markFailed(d) {
+  const reason = prompt("سبب تعذّر التسليم (اختياري):");
+  if (reason === null) return;
+  try { await updateDoc(d.ref, { status: "failed", failedReason: String(reason).trim().slice(0, 200), failedAt: serverTimestamp() }); toast("تم تسجيل تعذّر التسليم"); }
+  catch { toast("تعذر التحديث"); }
+}
 function card(d, isFocus) {
   const o = d.data(), mine = isMine(o), idx = ST.findIndex(x => x[0] === o.status), nx = ST[idx + 1];
-  const closed = ["done", "cancelled"].includes(o.status);
+  const closed = ["done", "cancelled", "failed"].includes(o.status);
   const ph = String(o.phone || "").replace(/\D/g, "");
   const waNum = ph.startsWith("0") ? "966" + ph.slice(1) : ph;
   const sec = (title, ...kids) => el("div", { class: "sec" }, el("b", { text: title }), ...kids);
@@ -463,14 +488,15 @@ function card(d, isFocus) {
     el("div", { class: "it" }, i.image ? el("img", { src: i.image, alt: "", loading: "lazy", onerror: e => e.target.remove() }) : null,
       el("div", {}, el("b", { text: `${i.qty}x ${i.name}` }), el("div", { class: "muted", text: [i.size, i.flavor, i.note].filter(Boolean).join(" • ") })))));
   const acts = el("div", { class: "acts" });
-  if (isFree(o) && !closed) acts.append(el("button", { class: "pri", text: "✋ أخذ الطلب", disabled: busy, onclick: () => take(d) }));
-  else if (mine && !closed) {
+  if (isFree(o) && !closed && !suspended) acts.append(el("button", { class: "pri", text: "✋ أخذ الطلب", disabled: busy, onclick: () => take(d) }));
+  else if (mine && !closed && !suspended) {
     if (ph) acts.append(el("a", { class: "btn", href: `tel:${ph}`, text: "📞 اتصال" }), el("a", { class: "btn", href: `https://wa.me/${waNum}`, target: "_blank", rel: "noopener", text: "💬 واتساب" }));
     if (o.locationUrl && /^https?:\/\//.test(o.locationUrl)) acts.append(el("a", { class: "btn", href: o.locationUrl, target: "_blank", rel: "noopener", text: "🧭 توجيه" }));
     acts.append(el("button", { text: "📋 نسخ العنوان", onclick: () => copy(o.address || "") }));
     const next = nx || (["new", "preparing"].includes(o.status) ? ST[0] : null);
     if (next) acts.append(el("button", { class: "pri", text: "التالي ← " + next[1], disabled: busy, onclick: () => setStatus(d, next[0]) }));
     if (o.status === "buying") acts.append(el("button", { text: "↩️ إرجاع الطلب للقائمة", disabled: busy, onclick: () => release(d) }));
+    if (o.status === "delivering") acts.append(el("button", { text: "⚠️ تعذّر التسليم", disabled: busy, onclick: () => markFailed(d) }));
   } else if (!mine && !isFree(o)) acts.append(el("span", { class: "muted", text: `✅ مع المندوب ${o.courier || ""}` }));
   const t = msOf(o.createdAt);
   return el("div", { class: "card" + (isFocus ? " focus" : ""), style: (o.courierUid && !mine) ? "opacity:.55" : "" },
